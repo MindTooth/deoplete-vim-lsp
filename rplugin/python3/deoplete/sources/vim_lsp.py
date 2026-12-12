@@ -27,7 +27,8 @@ class Source(Base):
             self.clean_state()
 
     def get_input_pattern(self, filetype):
-        if self.input_pattern or self.input_patterns:
+        if (self.input_pattern or filetype in self.input_patterns
+                or '_' in self.input_patterns):
             return Base.get_input_pattern(self, filetype)
 
         triggers = [char for server_name in self.running_servers()
@@ -65,6 +66,7 @@ class Source(Base):
         return []
 
     def clean_state(self):
+        self.requested_server = None
         self.requested_context = None
         self.vim.call('deoplete_vim_lsp#clear')
 
@@ -83,7 +85,7 @@ class Source(Base):
         return []
 
     def async_completion(self, server_name, context):
-        if not self.match_context(context):
+        if server_name != self.requested_server or not self.match_context(context):
             self.request_lsp_completion(server_name, context)
             return []
 
@@ -109,6 +111,7 @@ class Source(Base):
         self.log('request completion')
 
         # The bridge resets the previous request and its result itself.
+        self.requested_server = server_name
         self.requested_context = context
         self.vim.call(
             'deoplete_vim_lsp#request',

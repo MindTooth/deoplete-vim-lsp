@@ -17,6 +17,7 @@ class Vim:
     def __init__(self):
         self.vars = {'deoplete#sources#vim_lsp#log': ''}
         self.requests = []
+        self.servers = {'test': 'running'}
         self.triggers = ['"', ':', '[', '.']
         self.clears = 0
         self.context_matches = True
@@ -25,9 +26,9 @@ class Vim:
 
     def call(self, name, *args):
         if name == 'lsp#get_allowed_servers':
-            return ['test']
+            return list(self.servers)
         if name == 'lsp#get_server_status':
-            return 'running'
+            return self.servers[args[0]]
         if name == 'lsp#get_server_capabilities':
             return {'completionProvider': {'triggerCharacters': self.triggers}}
         if name in ('deoplete_vim_lsp#clear', 'deoplete_vim_lsp#request'):
@@ -213,6 +214,26 @@ class SourceTests(unittest.TestCase):
         self.source.gather_candidates(context('pri'))
         self.assertEqual(calls.count('lsp#get_allowed_servers'), 1)
         self.assertEqual(calls.count('lsp#get_server_capabilities'), 1)
+
+    def test_filetype_override_keeps_other_negotiated_triggers(self):
+        self.source.input_patterns = {'go': r'\?$'}
+        self.assertRegex('"', self.source.get_input_pattern('json'))
+        self.source.input_patterns['_'] = r'!$'
+        self.assertEqual(self.source.get_input_pattern('json'), r'!$')
+        self.assertEqual(self.source.get_input_pattern('go'), r'\?$')
+
+    def test_server_change_replaces_pending_and_cached_requests(self):
+        for completed in (False, True):
+            with self.subTest(completed=completed):
+                self.source.on_event({'event': 'BufEnter'})
+                self.vim.requests.clear()
+                self.vim.servers = {'primary': 'starting', 'fallback': 'running'}
+                self.source.gather_candidates(context('m'))
+                if completed:
+                    self.respond()
+                self.vim.servers['primary'] = 'running'
+                self.assertEqual(self.source.gather_candidates(context('ma', changedtick=2)), [])
+                self.assertEqual(self.vim.requests, [('fallback', 0), ('primary', 0)])
 
     def test_unadvertised_dot_and_pattern_override(self):
         self.vim.triggers = ['"', '[']
