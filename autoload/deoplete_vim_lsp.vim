@@ -8,12 +8,9 @@ let s:seq = 0
 
 function! deoplete_vim_lsp#request(server_name, complete_position) abort
     let s:seq += 1
-    let g:deoplete#source#vim_lsp#_items = []
-    let g:deoplete#source#vim_lsp#_incomplete = 0
-    let g:deoplete#source#vim_lsp#_done = 0
+    let g:deoplete#source#vim_lsp#_result = []
     let l:ctx = {
         \ 'seq': s:seq,
-        \ 'bufnr': bufnr('%'),
         \ 'position': lsp#get_position(),
         \ 'complete_position': a:complete_position,
         \ 'input': strpart(getline('.'), 0, col('.') - 1),
@@ -28,32 +25,14 @@ function! deoplete_vim_lsp#request(server_name, complete_position) abort
         \ })
 endfunction
 
-function! s:finish(items, incomplete) abort
-    let s:seq += 1
-    let g:deoplete#source#vim_lsp#_items = a:items
-    let g:deoplete#source#vim_lsp#_incomplete = a:incomplete
-    let g:deoplete#source#vim_lsp#_done = 1
-    if index(['i', 'ic', 'ix'], mode()) >= 0
-        call deoplete#auto_complete()
-    endif
-endfunction
-
 function! s:handle_completion(server, ctx, data) abort
     if a:ctx.seq != s:seq
         return
     endif
+    " Failed requests stay incomplete, so the next keystroke retries.
+    let g:deoplete#source#vim_lsp#_result = [[], 1]
     try
-        let l:res = type(a:data) == type({}) && type(get(a:data, 'response')) == type({}) ? a:data.response : {}
-        let l:input = strpart(getline('.'), 0, col('.') - 1)
-        if !has_key(l:res, 'result') || a:ctx.bufnr != bufnr('%') || a:ctx.position.line + 1 != line('.')
-            \ || stridx(l:input, a:ctx.input) != 0 || strpart(l:input, strlen(a:ctx.input)) !~# '^\k*$'
-            if lsp#client#is_error(l:res)
-                call deoplete_vim_lsp#log('completion error', l:res)
-            endif
-            call s:finish([], 1)
-            return
-        endif
-        let l:comp = lsp#omni#get_vim_completion_items({'server': a:server, 'position': a:ctx.position, 'response': l:res})
+        let l:comp = lsp#omni#get_vim_completion_items({'server': a:server, 'position': a:ctx.position, 'response': a:data.response})
         let l:offset = a:ctx.complete_position - (l:comp.startcol - 1)
         if l:offset > 0
             let l:prefix = strpart(a:ctx.input, l:comp.startcol - 1, l:offset)
@@ -63,9 +42,11 @@ function! s:handle_completion(server, ctx, data) abort
                 endif
             endfor
         endif
-        call s:finish(l:comp.items, l:comp.incomplete)
+        let g:deoplete#source#vim_lsp#_result = [l:comp.items, l:comp.incomplete]
     catch
-        call s:finish([], 1)
-        call deoplete_vim_lsp#log('handle error', v:exception, v:throwpoint)
+        call deoplete_vim_lsp#log('completion error', a:data, v:exception, v:throwpoint)
     endtry
+    if index(['i', 'ic', 'ix'], mode()) >= 0
+        call deoplete#auto_complete()
+    endif
 endfunction

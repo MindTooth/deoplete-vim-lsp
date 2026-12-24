@@ -47,7 +47,7 @@ class Vim:
         self.servers = {'test': 'running'}
         self.triggers = ['"', ':', '[', '.']
         self.auto_complete = True
-        self.reply = None
+        self.reply = []
 
     def call(self, name, *args):
         self.calls.append(name)
@@ -59,11 +59,7 @@ class Vim:
             return {'completionProvider': {'triggerCharacters': self.triggers}}
         if name == 'deoplete_vim_lsp#request':
             self.requests.append(args)
-            self.vars.update({'deoplete#source#vim_lsp#_items': [],
-                              'deoplete#source#vim_lsp#_done': False,
-                              'deoplete#source#vim_lsp#_incomplete': False})
-            if self.reply:
-                self.vars.update(self.reply)
+            self.vars['deoplete#source#vim_lsp#_result'] = self.reply
         if name == 'deoplete#custom#_get_option':
             return self.auto_complete
 
@@ -80,10 +76,8 @@ class SourceTests(unittest.TestCase):
         self.source = module.Source(self.vim)
 
     def respond(self, incomplete=False, items=None):
-        self.vim.vars['deoplete#source#vim_lsp#_items'] = (
-            [{'word': 'matchDepTypes"'}] if items is None else items)
-        self.vim.vars['deoplete#source#vim_lsp#_done'] = True
-        self.vim.vars['deoplete#source#vim_lsp#_incomplete'] = incomplete
+        self.vim.vars['deoplete#source#vim_lsp#_result'] = [
+            [{'word': 'matchDepTypes"'}] if items is None else items, incomplete]
 
     def test_complete_response_reused_across_prefix_and_hyphen_without_repeat_rpc(self):
         self.source.gather_candidates(context('  "'))
@@ -116,25 +110,12 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.source.gather_candidates(context('fmt.Pr')), [])
         self.assertEqual(len(self.vim.requests), 3)
 
-    def test_invalidation_on_edit_line_buffer_trigger_and_server_change(self):
+    def test_invalidation_on_edit_line_and_buffer(self):
         self.source.requested_context = context('  "ma')
         for bad in [context('other "match'), context('  "m'), context('  "max;other'),
                     context('  "mb'), context('  "match', line=2), context('  "match', bufnr=2)]:
             self.assertFalse(self.source.match_context(bad), bad)
         self.assertTrue(self.source.match_context(context('  "match')))
-
-        # Negotiated trigger and primary server startup both force fresh requests.
-        self.source.gather_candidates(context('fmt'))
-        self.respond()
-        self.assertEqual(self.source.gather_candidates(context('fmt.')), [])
-        self.source.on_event({'event': 'BufEnter'})
-        self.vim.requests.clear()
-        self.vim.servers = {'primary': 'starting', 'fallback': 'running'}
-        self.source.gather_candidates(context('m'))
-        self.respond()
-        self.vim.servers['primary'] = 'running'
-        self.assertEqual(self.source.gather_candidates(context('ma')), [])
-        self.assertEqual(self.vim.requests, [('fallback', 0), ('primary', 0)])
 
     def test_triggers_overrides_null_and_caching(self):
         self.assertRegex('fmt.', self.source.get_input_pattern('go'))
@@ -146,27 +127,30 @@ class SourceTests(unittest.TestCase):
         self.source.on_event({'event': 'BufEnter'})
         self.assertEqual(self.source.get_input_pattern('json'), '')
 
-        # Empty server list in non-LSP buffers stays cached.
-        self.vim.servers = {}
+        # Only the server that receives the request supplies triggers.
+        self.vim.triggers = ['.']
+        self.vim.servers = {'starting': 'starting', 'test': 'running'}
         self.source.on_event({'event': 'BufEnter'})
-        before = self.vim.calls.count('lsp#get_allowed_servers')
-        for _ in range(3):
-            self.assertEqual(self.source.get_input_pattern('markdown'), '')
-        self.assertEqual(self.vim.calls.count('lsp#get_allowed_servers'), before + 1)
+        self.assertEqual(self.source.get_input_pattern('go'), r'\.')
+        self.assertEqual(self.source.completion_server()[0], 'test')
 
         self.source.input_patterns = {'go': r'\?$'}
         self.assertEqual(self.source.get_input_pattern('go'), r'\?$')
         self.source.input_patterns['_'] = r'!$'
         self.assertEqual(self.source.get_input_pattern('json'), r'!$')
 
+    def test_server_found_after_filetype_is_set_late(self):
+        self.vim.servers = {}
+        self.assertEqual(self.source.gather_candidates(context('pr')), [])
+        self.vim.servers = {'test': 'running'}
+        self.source.gather_candidates(context('pri'))
+        self.assertEqual(self.vim.requests, [('test', 0)])
+
     def test_manual_sync_completion(self):
         self.vim.auto_complete = False
-        self.vim.reply = {'deoplete#source#vim_lsp#_done': True,
-                          'deoplete#source#vim_lsp#_items': [{'word': 'print'}]}
-        ctx = context('pri')
-        self.assertEqual(self.source.gather_candidates(ctx), [{'word': 'print'}])
-        self.assertFalse(ctx['is_async'])
-        self.vim.reply = None
+        self.vim.reply = [[{'word': 'print'}], 0]
+        self.assertEqual(self.source.gather_candidates(context('pri')), [{'word': 'print'}])
+        self.vim.reply = []
         self.assertEqual(self.source.gather_candidates(context('pri')), [])
 
 

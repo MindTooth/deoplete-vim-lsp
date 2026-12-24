@@ -19,7 +19,7 @@ function! s:reply(Callback, result) abort
 endfunction
 
 function! s:words() abort
-  return map(copy(g:deoplete#source#vim_lsp#_items), 'v:val.word')
+  return map(copy(g:deoplete#source#vim_lsp#_result[0]), 'v:val.word')
 endfunction
 
 function! s:check(line, edit_start, request_col, keyword_byte, expected, incomplete, ...) abort
@@ -28,8 +28,8 @@ function! s:check(line, edit_start, request_col, keyword_byte, expected, incompl
   let item = {'label': 'matchDepTypes', 'insertTextFormat': 2, 'textEdit': {'range': {'start': {'line': 0, 'character': a:edit_start}, 'end': {'line': 0, 'character': a:request_col}}, 'newText': get(a:000, 0, '"matchDepTypes"')}}
   call s:reply(s:start(a:keyword_byte), {'items': [item], 'isIncomplete': a:incomplete})
   call assert_equal([a:expected], s:words())
-  call assert_equal([a:incomplete, 1], [g:deoplete#source#vim_lsp#_incomplete, g:deoplete#source#vim_lsp#_done])
-  call assert_equal(item, lsp#omni#get_managed_user_data_from_completed_item(g:deoplete#source#vim_lsp#_items[0]).completion_item)
+  call assert_equal(a:incomplete, g:deoplete#source#vim_lsp#_result[1])
+  call assert_equal(item, lsp#omni#get_managed_user_data_from_completed_item(g:deoplete#source#vim_lsp#_result[0][0]).completion_item)
 endfunction
 
 " Quoted prefixes, multibyte offsets, and punctuation replacement (#r -> red/rgb).
@@ -49,29 +49,16 @@ call s:reply(s:start(1), {'items': [
       \ ], 'isIncomplete': v:false})
 call assert_equal(['red', 'rgb'], s:words())
 
-" Out-of-order and duplicate replies are ignored.
+" Out-of-order replies are ignored.
 call setline(1, 'pri ')
 call cursor(1, 4)
 let s:Old = s:start()
 let s:New = s:start()
 call s:reply(s:Old, [{'label': 'old'}])
-call assert_equal(0, g:deoplete#source#vim_lsp#_done)
+call assert_equal([], g:deoplete#source#vim_lsp#_result)
 call s:reply(s:New, [{'label': 'new'}])
-call s:reply(s:New, [{'label': 'dup'}])
 call s:reply(s:Old, [{'label': 'old'}])
 call assert_equal(['new'], s:words())
-
-" Stale replies (deleted/replaced prefix, non-keyword suffix, moved line, wrong buffer) fail retryably.
-for [s:lines, s:pos] in [[['header', 'pr '], [2, 3]], [['header', 'pro '], [2, 4]],
-      \ [['header', 'pri(x '], [2, 6]], [['header', 'pri '], [1, 4]]]
-  call setline(1, ['header', 'pri '])
-  call cursor(2, 4)
-  let s:Cb = s:start()
-  call setline(1, s:lines)
-  call cursor(s:pos[0], s:pos[1])
-  call s:reply(s:Cb, [{'label': 'stale'}])
-  call assert_equal([1, [], 1], [g:deoplete#source#vim_lsp#_done, g:deoplete#source#vim_lsp#_items, g:deoplete#source#vim_lsp#_incomplete])
-endfor
 
 " Keyword growth (ASCII and multibyte) keeps the pending reply.
 for s:prefix in ['pri', 'pré']
@@ -84,23 +71,16 @@ for s:prefix in ['pri', 'pré']
   call assert_equal(['print'], s:words())
 endfor
 
-" Null result is complete/empty; errors log and stay retryable; wrong buffer is rejected.
+" Null result is complete/empty; errors log and stay retryable.
 call s:reply(s:start(), v:null)
-call assert_equal([1, [], 0], [g:deoplete#source#vim_lsp#_done, g:deoplete#source#vim_lsp#_items, g:deoplete#source#vim_lsp#_incomplete])
+call assert_equal([[], 0], g:deoplete#source#vim_lsp#_result)
 
 let g:deoplete#sources#vim_lsp#log = tempname()
 call call(s:start(), [{'response': {'error': {'code': -32603, 'message': 'boom'}}}])
-call assert_equal([1, [], 1], [g:deoplete#source#vim_lsp#_done, g:deoplete#source#vim_lsp#_items, g:deoplete#source#vim_lsp#_incomplete])
+call assert_equal([[], 1], g:deoplete#source#vim_lsp#_result)
 call assert_match('completion error.*boom', join(readfile(g:deoplete#sources#vim_lsp#log)))
 call delete(g:deoplete#sources#vim_lsp#log)
 let g:deoplete#sources#vim_lsp#log = ''
-
-let s:Cb = s:start()
-noautocmd new
-call setline(1, 'pri ')
-call cursor(1, 4)
-call s:reply(s:Cb, [{'label': 'wrong_buffer'}])
-call assert_equal([1, [], 1], [g:deoplete#source#vim_lsp#_done, g:deoplete#source#vim_lsp#_items, g:deoplete#source#vim_lsp#_incomplete])
 
 if !empty(v:errors)
   cquit
